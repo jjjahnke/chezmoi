@@ -28,9 +28,9 @@ Host truenas 192.168.35.127
   IdentityFile ~/.ssh/id_ed25519
   IdentitiesOnly yes
 
-# NVIDIA DGX Spark (spark-5e8d) on the LAN.
+# NVIDIA DGX Spark (spark-5e8d), wired 10 GbE on VLAN 150 (pfSense reservation, 2026-12-13). WiFi is off.
 Host spark
-  HostName 192.168.35.224
+  HostName 192.168.150.176
   User jahnke
   IdentityFile ~/.ssh/id_ed25519
   IdentitiesOnly yes
