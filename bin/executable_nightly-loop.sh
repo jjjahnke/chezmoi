@@ -167,13 +167,26 @@ gate_files_touched() {
 # measured, how to undo it and how big it is. Every line is built from what the
 # harness already holds; no model writes it, and nothing is refused because of it.
 card_order() {
-  python3 - "$ORDER" <<'PY'
-import os, re, sys
-path = sys.argv[1]
-try:
-    lines = open(path, errors="replace").read().splitlines()
-except OSError:
-    lines = []
+  python3 - "$ORDER" "${BASE_SHA:-}" <<'PY'
+import os, re, subprocess, sys
+path, base = sys.argv[1], sys.argv[2]
+# The order as the base had it, not as the working tree has it at the end: the agent
+# can edit the order's file during the run, and the card's Why and Undo are the
+# operator's words (review fix 2026-12-27; the loop's version read the working tree).
+# The file is the fallback when git cannot show it (an order outside the repo).
+lines = None
+if base:
+    try:
+        shown = subprocess.run(["git", "show", base + ":" + path], capture_output=True)
+        if shown.returncode == 0:
+            lines = shown.stdout.decode("utf-8", "replace").splitlines()
+    except OSError:
+        pass
+if lines is None:
+    try:
+        lines = open(path, errors="replace").read().splitlines()
+    except OSError:
+        lines = []
 
 def paragraphs(seq):
     out, cur = [], []
@@ -186,10 +199,11 @@ def paragraphs(seq):
         out.append(" ".join(cur))
     return out
 
-def section(name):
+def section(name, also_h3=False):
     # Lines under '## <name>' up to the next '## ' line, or None without the heading.
+    heads = ("## " + name, "### " + name) if also_h3 else ("## " + name,)
     for idx, line in enumerate(lines):
-        if line.rstrip() == "## " + name:
+        if line.rstrip() in heads:
             out = []
             for later in lines[idx + 1:]:
                 if later.startswith("## "):
@@ -210,13 +224,15 @@ else:
 
 # Why: first the '## Why' section, then a bold '**Why.**'/'**Why:**' paragraph,
 # then the first plain paragraph before the first '## ', else NOT STATED.
+# '### Why' counts too (the photovault orders use it), and a paragraph that is only a
+# rule ('---', front matter) is never the reason (both found on real orders at review).
 why = ""
-sec = section("Why")
+sec = section("Why", also_h3=True)
 if sec is not None:
     ps = paragraphs(sec)
     if ps:
         why = ps[0]
-body = paragraphs(head[1:])
+body = [p for p in paragraphs(head[1:]) if p.strip("-") != ""]
 if not why:
     for p in body:
         if p.startswith("**Why.**") or p.startswith("**Why:**"):
@@ -310,7 +326,9 @@ finish() {
   keep_transcript "$SID"
   gate_files=$(gate_files_touched)
   echo "=== gate files touched: $gate_files ==="
-  card=$(card_lines "$gate_files" "$state")
+  # Under set -e a failure in here would end finish before LOOP_RESULT, the push and
+  # the exit code. The card is bookkeeping: it may be missing, the result may not.
+  card=$(card_lines "$gate_files" "$state") || card="(the card could not be built)"
   printf '=== card ===\n%s\n=== card end ===\n' "$card"
   echo "=== LOOP_RESULT: $state (tokens $(commas "$TOKENS")/$(commas "$MAX_TOKENS"), cache reads $(commas "$CACHE_READS") not counted, session ${SID:-none}, transcripts $RUN_DIR) $why ==="
   if [ -n "$(git status --porcelain)" ]; then

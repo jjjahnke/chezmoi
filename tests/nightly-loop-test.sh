@@ -70,6 +70,7 @@ case "${STUB_MODE:-done}" in
   decide)  echo "line $n" >> out.txt; echo "msg" > LOOP_MSG.md; printf 'STATUS: DECIDE\nA or B?\n' > LOOP_STATUS.md ;;
   never)   echo "line $n" >> out.txt; echo "add line $n" > LOOP_MSG.md ;;
   crash)   echo "boom" >&2; exit 1 ;;
+  orderedit) step; printf '# Order\nThe agent wrote this reason.\n\n## Undo\nThe agent wrote this undo.\n\n## Done criteria\n\n1. one\n2. two\n' > order.md; [ "$n" -ge 2 ] && table "$R1" "$R2" ;;
 esac
 # Like Claude Code, keep a transcript per session under $CLAUDE_CONFIG_DIR/projects.
 sid=""; prev=""; for a in "$@"; do case "$prev" in --session-id|--resume) sid="$a" ;; esac; prev="$a"; done
@@ -314,6 +315,21 @@ has cardunres '^Result: decide; '
 # The size line names the gate files the same list the gate files line prints.
 run cardgate gatefile 8 "" 0 1
 has cardgate '^Size: files .*; gate files touched: Makefile sub/conftest\.py$'
+
+# The card is read from the order as the base had it: an agent that rewrites the order
+# during the run does not get its words onto the card (review, 2026-12-27).
+run_order cardbase orderedit 8 "" 0 2 \
+  $'# Order\nThe operator wrote this reason.\n\n## Undo\nThe operator wrote this undo.\n\n## Done criteria\n\n1. one\n2. two\n'
+has cardbase '^Why: The operator wrote this reason\.$'
+has cardbase '^Undo: The operator wrote this undo\.$'
+lacks cardbase 'The agent wrote this'
+# Why: a '### Why' heading is read as the section too, and a '---' rule is not a reason.
+run_order cardwhyh3 blocked 8 "" 2 0 \
+  $'# H3 why\n---\n\n**For:** the loop\n\n## Context\n\n### Why\nBecause the small heading says so.\n\n## Done criteria\n\n1. one\n'
+has cardwhyh3 '^Why: Because the small heading says so\.$'
+run_order cardwhyrule blocked 8 "" 2 0 \
+  $'# Rule why\n---\n\nThe paragraph after the rule.\n\n## Done criteria\n\n1. one\n'
+has cardwhyrule '^Why: The paragraph after the rule\.$'
 
 # The PR body is the seven card lines, a blank line, then today's body unchanged.
 mkdir -p "$T/ghbin"
