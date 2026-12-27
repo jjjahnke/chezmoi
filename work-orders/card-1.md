@@ -150,3 +150,34 @@ text in a log and in a pull request body, and no reader depends on it.
    another repo after that is watched end to end, per the runbook's checklist.
 3. Then the runner's calls for order outcomes-1 by hand (`record commit`, `record pr`,
    `outcomes.py`), which touch the same `finish`.
+
+## Review (Claude, 2026-12-27)
+
+One iteration on `claude-ds`, 80,260 tokens. Gate PASS, `ALL PASS (0 pending)`; 5 of 5 criteria;
+all 13 named cases exist and no earlier case changed (the test file's diff removes only the one
+header sentence the order replaces). Merged as PR 2. Not applied to `~/bin`.
+
+Checked by running it:
+
+- The loop's order parser, lifted out and run over the 299 distinct work orders in the clones:
+  it never failed, found a why in 286, and found an undo in 2 (this order and outcomes-1).
+- Eight mutations of the card code in scratch checkouts, with an unmutated control: each was
+  turned red by a named case (`cardwhysec`, `cardwhylong`, `cardundo`, `cardbody`, `cardcounts`,
+  `cardplace`, `cardbase`, `cardstock`).
+
+Findings, all fixed in the review commit:
+
+1. **A card that failed took the run's result with it.** `finish` runs under `set -e`, and the
+   card was built by a plain assignment. With the card forced to fail, every terminal state
+   exited 1: `done` wanted 0, `blocked` 2, `decide` 3, `exhausted` 4, `error` 5. Now a card that
+   cannot be built is one line saying so, and the result line, the push and the exit code are as
+   before. Shown by forcing the failure in both versions.
+2. **The card read the order from the working tree.** An agent can edit the order's file during
+   a run, and its words would have appeared as the operator's Why and Undo. The card now reads
+   the order as the base had it. Case `cardbase`.
+3. `### Why` (the photovault orders' heading) was not read as the why section, and an order
+   opening with a `---` rule gave `Why: ---`. Cases `cardwhyh3`, `cardwhyrule`.
+
+Not fixed here, because this order may not change the criteria check: `criteria_read` also reads
+the order from the working tree, so an agent that removes a numbered line under `## Done
+criteria` lowers the count it is held to. Recorded as open in the decision.
