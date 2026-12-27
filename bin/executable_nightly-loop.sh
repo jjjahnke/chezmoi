@@ -160,8 +160,142 @@ gate_files_touched() {
   echo "${list:-none}"
 }
 
+# ---- the card --------------------------------------------------------------
+# A draft PR opens with the gate files, the order's path and the status file: to
+# judge a change a reader has to open the order and the diff. decisions/loop-outcomes.md
+# (order card-1) puts a short card first: why the change exists, what the harness
+# measured, how to undo it and how big it is. Every line is built from what the
+# harness already holds; no model writes it, and nothing is refused because of it.
+card_order() {
+  python3 - "$ORDER" <<'PY'
+import os, re, sys
+path = sys.argv[1]
+try:
+    lines = open(path, errors="replace").read().splitlines()
+except OSError:
+    lines = []
+
+def paragraphs(seq):
+    out, cur = [], []
+    for line in seq:
+        if line.strip():
+            cur.append(line.strip())
+        elif cur:
+            out.append(" ".join(cur)); cur = []
+    if cur:
+        out.append(" ".join(cur))
+    return out
+
+def section(name):
+    # Lines under '## <name>' up to the next '## ' line, or None without the heading.
+    for idx, line in enumerate(lines):
+        if line.rstrip() == "## " + name:
+            out = []
+            for later in lines[idx + 1:]:
+                if later.startswith("## "):
+                    break
+                out.append(later)
+            return out
+    return None
+
+first_h2 = next((idx for idx, line in enumerate(lines) if line.startswith("## ")), len(lines))
+head = lines[:first_h2]
+
+# Title: the first line without its '# ', else the order's file name without '.md'.
+if lines and lines[0].startswith("# "):
+    title = lines[0][2:].strip()
+else:
+    base = os.path.basename(path)
+    title = base[:-3] if base.endswith(".md") else base
+
+# Why: first the '## Why' section, then a bold '**Why.**'/'**Why:**' paragraph,
+# then the first plain paragraph before the first '## ', else NOT STATED.
+why = ""
+sec = section("Why")
+if sec is not None:
+    ps = paragraphs(sec)
+    if ps:
+        why = ps[0]
+body = paragraphs(head[1:])
+if not why:
+    for p in body:
+        if p.startswith("**Why.**") or p.startswith("**Why:**"):
+            label = "**Why.**" if p.startswith("**Why.**") else "**Why:**"
+            why = p[len(label):].strip()
+            break
+if not why:
+    for p in body:
+        if not re.match(r"^\*\*[^*]*:\*\*", p):
+            why = p
+            break
+if not why:
+    why = "NOT STATED"
+if len(why) > 300:
+    cut = why.rfind(" ", 0, 297)
+    if cut < 0:
+        cut = 297
+    why = why[:cut].rstrip() + "..."
+
+# Undo: every non-empty line under '## Undo' up to the next '## ', else NOT STATED.
+sec = section("Undo")
+undo = " ".join(l.strip() for l in (sec or []) if l.strip()) or "NOT STATED"
+
+# Criteria count: the numbered lines under '## Done criteria', as criteria_read counts them.
+criteria = 1
+for idx, line in enumerate(lines):
+    if line.rstrip() == "## Done criteria":
+        criteria = 0
+        for later in lines[idx + 1:]:
+            if later.startswith("## "):
+                break
+            if re.match(r"^[0-9]+\. ", later):
+                criteria += 1
+        break
+
+print(title)
+print(why)
+print(undo)
+print(criteria)
+PY
+}
+
+# Files and lines between the base and HEAD, committed work only, as the gate files
+# line counts it. A binary file is a file and adds no lines (numstat shows '-').
+size_stats() {
+  git diff --numstat "$BASE_SHA" HEAD 2>/dev/null | awk -F'\t' '
+    { f++; if ($1 ~ /^[0-9]+$/) a += $1; if ($2 ~ /^[0-9]+$/) d += $2 }
+    END { printf "%d %d %d\n", f, a, d }'
+}
+
+# The seven card lines, one per line however long the source. Only what the run
+# already printed or holds: the last criteria table read, the baseline and accepted
+# gate counts, the committed diff, the terminal state and the token total.
+card_lines() { # $1 = gate files list, $2 = terminal state
+  local gate_files="$1" state="$2" title why undo crit_n criteria tests_line F A D
+  { IFS= read -r title; IFS= read -r why; IFS= read -r undo; IFS= read -r crit_n; } <<< "$(card_order)"
+  if [ -n "$CARD_CRIT_P" ]; then
+    criteria="$CARD_CRIT_P pass, $CARD_CRIT_F fail, $CARD_CRIT_U unresolved of $crit_n"
+  else
+    criteria="not checked"
+  fi
+  tests_line="none read"
+  if [ "$BASELINE_COUNTS" != none ] && [ -n "$ACC_P" ]; then
+    local bp bn
+    read -r bp bn <<< "$BASELINE_COUNTS"
+    tests_line="passed $bp -> $ACC_P, not run $bn -> $ACC_N"
+  fi
+  read -r F A D <<< "$(size_stats)"
+  printf '## %s\n' "$title"
+  printf 'Why: %s\n' "$why"
+  printf 'Proof: criteria: %s; tests: %s\n' "$criteria" "$tests_line"
+  printf 'Undo: %s\n' "$undo"
+  printf 'Size: files %s, lines +%s -%s; gate files touched: %s\n' "$F" "$A" "$D" "$gate_files"
+  printf 'Result: %s; %s iterations; %s tokens; engine %s\n' "$state" "${i:-0}" "$(commas "$TOKENS")" "$(basename "$ENGINE")"
+  printf 'Review: (the reviewer fills this in before merging)\n'
+}
+
 finish() {
-  local state="$1" why="${2:-}" rc gate_files
+  local state="$1" why="${2:-}" rc gate_files card
   case "$state" in
     done) rc=0 ;; blocked) rc=2 ;; decide) rc=3 ;; exhausted) rc=4 ;;
     error) rc=5 ;; cancelled) rc=130 ;; *) rc=5 ;;
@@ -176,6 +310,8 @@ finish() {
   keep_transcript "$SID"
   gate_files=$(gate_files_touched)
   echo "=== gate files touched: $gate_files ==="
+  card=$(card_lines "$gate_files" "$state")
+  printf '=== card ===\n%s\n=== card end ===\n' "$card"
   echo "=== LOOP_RESULT: $state (tokens $(commas "$TOKENS")/$(commas "$MAX_TOKENS"), cache reads $(commas "$CACHE_READS") not counted, session ${SID:-none}, transcripts $RUN_DIR) $why ==="
   if [ -n "$(git status --porcelain)" ]; then
     echo "=== WARNING: uncommitted changes remain (gate red, or measured less, at loop end); left in working tree ==="
@@ -184,8 +320,8 @@ finish() {
     if [ "$(git rev-list --count "$BASE_SHA"..HEAD)" -gt 0 ]; then
       git push -u origin "$BRANCH"
       gh pr create --draft --title "loop: $(basename "$ORDER" .md) [$state]" \
-        --body "$(printf 'Gate files touched: %s\nWork order: %s\nResult: **%s** %s\nTokens: %s\n\n%s\n' \
-          "$gate_files" "$ORDER" "$state" "$why" "$(commas "$TOKENS")" "$(cat LOOP_STATUS.md 2>/dev/null)")" || true
+        --body "$(printf '%s\n\nGate files touched: %s\nWork order: %s\nResult: **%s** %s\nTokens: %s\n\n%s\n' \
+          "$card" "$gate_files" "$ORDER" "$state" "$why" "$(commas "$TOKENS")" "$(cat LOOP_STATUS.md 2>/dev/null)")" || true
     else
       echo "=== no commits produced; skipping push/PR ==="
     fi
@@ -242,6 +378,7 @@ gate_killed() { [ "$GATE_RC" -eq 124 ] || [ "$GATE_RC" -eq 137 ]; }
 # (some gates run pytest twice). Only `passed` and `skipped`/`xfailed`/`deselected`
 # count; warnings, failed and errors do not.
 ACC_P=""; ACC_N=""; LESS_STREAK=0; CUR_P=""; CUR_N=""; VIOLATION=0
+BASELINE_COUNTS=none; CARD_CRIT_P=""; CARD_CRIT_F=""; CARD_CRIT_U=""
 counts_read() {
   python3 - "$GATE_OUT" <<'PY'
 import re, sys
@@ -394,6 +531,8 @@ criteria' heading, then stop."
     ok\ *)
       read -r _ R P F U <<< "$kind"
       echo "=== criteria: $R rows, $P pass, $F fail, $U unresolved ==="
+      # The card's Proof line reads the last table this run read, whatever ends it.
+      CARD_CRIT_P=$P; CARD_CRIT_F=$F; CARD_CRIT_U=$U
       while read -r what n rest; do
         case "$what" in
           bad)  issues="$issues criterion $n verdict $rest is not pass, fail or unresolved." ;;
