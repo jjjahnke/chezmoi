@@ -1,4 +1,4 @@
-vault_addr: "http://192.168.150.64:8000"
+vault_addr: "http://vault.lan:8000"
 vault_token: !vault |
           $ANSIBLE_VAULT;1.1;AES256
           36383666353766633737303261333131383237373134396462363239363335326530363136396264
