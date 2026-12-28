@@ -13,7 +13,7 @@
 # The cases for decisions/loop-checks.md (sopori-cluster) are the spec for order
 # loop-checks-1. Each group stays PENDING until the harness carries the log line
 # its item adds, so the gate is green before the work; the order is done only at
-# "ALL PASS (0 pending)". A loop never edits this file.
+# "ALL PASS (0 pending)". A loop adds cases and never changes or removes one.
 set -euo pipefail
 H="${1:-$HOME/bin/nightly-loop.sh}"
 T="$(mktemp -d)"; mkdir -p "$T/logs"
@@ -70,6 +70,7 @@ case "${STUB_MODE:-done}" in
   decide)  echo "line $n" >> out.txt; echo "msg" > LOOP_MSG.md; printf 'STATUS: DECIDE\nA or B?\n' > LOOP_STATUS.md ;;
   never)   echo "line $n" >> out.txt; echo "add line $n" > LOOP_MSG.md ;;
   crash)   echo "boom" >&2; exit 1 ;;
+  orderedit) step; printf '# Order\nThe agent wrote this reason.\n\n## Undo\nThe agent wrote this undo.\n\n## Done criteria\n\n1. one\n2. two\n' > order.md; [ "$n" -ge 2 ] && table "$R1" "$R2" ;;
 esac
 # Like Claude Code, keep a transcript per session under $CLAUDE_CONFIG_DIR/projects.
 sid=""; prev=""; for a in "$@"; do case "$prev" in --session-id|--resume) sid="$a" ;; esac; prev="$a"; done
@@ -197,6 +198,175 @@ if grep -q "=== criteria" "$H"; then
   if grep -qx "harness: criteria unresolved: 2" "$T/repo/LOOP_STATUS.md"; then v=PASS; else v=FAIL; FAIL=1; fi
   printf "%-10s LOOP_STATUS.md names criterion 2 unresolved  %s\n" unresolved "$v"
 else pending criteria "=== criteria"; fi
+
+# ---- decisions/loop-outcomes.md (order card-1): the PR opens with a card -----
+# A run with a different order: order.md is replaced in the throwaway repo and
+# committed and pushed before the run, the way gatekill replaces the Makefile.
+run_order() { # name mode iters extra expected-exit expected-commits order-text
+  local name=$1 mode=$2 iters=$3 extra=$4 want=$5 wantc=$6 order=$7 rc base commits
+  setup
+  printf '%s\n' "$order" > "$T/repo/order.md"
+  git -C "$T/repo" commit -qam order; git -C "$T/repo" push -q
+  rm -f "$T/count"
+  base=$(git -C "$T/repo" symbolic-ref --short HEAD)
+  set +e
+  rm -rf "$HOME/loop-logs/$(date +%Y%m%d)-order" "$T/claude"
+  env STUB_MODE="$mode" STUB_COUNT="$T/count" CLAUDE_CONFIG_DIR="$T/claude" LOOP_ENGINE="$T/stub-engine" LOOP_NO_PR=1 LOOP_BASE="origin/$base" $extra \
+    bash "$H" "$T/repo" order.md "$iters" > "$T/logs/$name.log" 2>&1; rc=$?
+  set -e
+  commits=$(git -C "$T/repo" rev-list --count "origin/$base..HEAD")
+  if [ "$rc" = "$want" ] && [ "$commits" = "$wantc" ]; then v=PASS; else v=FAIL; FAIL=1; fi
+  printf "%-10s exit %-3s want %-3s commits %s want %s  %s  %s\n" "$name" "$rc" "$want" "$commits" "$wantc" "$v" "$(head -1 "$T/repo/LOOP_STATUS.md" 2>/dev/null)"
+}
+# Each line appears in the log exactly once and in this order, so the card's shape
+# is checked as a whole rather than as a set of loose matches.
+hasseq() { # name line...
+  local name=$1 ok=1 prev=0 n line pat
+  shift
+  for pat in "$@"; do
+    n=$(grep -cxF "$pat" "$T/logs/$name.log" || true)
+    line=$(grep -nxF "$pat" "$T/logs/$name.log" | head -1 | cut -d: -f1 || true)
+    if [ "$n" != 1 ] || [ -z "$line" ] || [ "$line" -le "$prev" ]; then ok=0; fi
+    prev=${line:-0}
+  done
+  if [ "$ok" = 1 ]; then v=PASS; else v=FAIL; FAIL=1; fi
+  printf "%-10s card lines in order, each once  %s\n" "$name" "$v"
+}
+
+run cardstock done 8 "" 0 2
+hasseq cardstock \
+  '=== card ===' \
+  '## Order' \
+  'Why: Append a line to out.txt' \
+  'Proof: criteria: 2 pass, 0 fail, 0 unresolved of 2; tests: none read' \
+  'Undo: NOT STATED' \
+  'Size: files 1, lines +2 -0; gate files touched: none' \
+  'Result: done; 2 iterations; 2,200 tokens; engine stub-engine' \
+  'Review: (the reviewer fills this in before merging)' \
+  '=== card end ==='
+
+# The card sits between the gate files line and LOOP_RESULT, where a reader sees it
+# before the machine's result line.
+a=$(grep -n '^=== gate files touched:' "$T/logs/cardstock.log" | head -1 | cut -d: -f1 || true)
+b=$(grep -n '^=== card ===$' "$T/logs/cardstock.log" | head -1 | cut -d: -f1 || true)
+c=$(grep -n '^=== card end ===$' "$T/logs/cardstock.log" | head -1 | cut -d: -f1 || true)
+d=$(grep -n '^=== LOOP_RESULT:' "$T/logs/cardstock.log" | head -1 | cut -d: -f1 || true)
+if [ -n "$a" ] && [ -n "$b" ] && [ -n "$c" ] && [ -n "$d" ] && [ "$a" -lt "$b" ] && [ "$b" -lt "$c" ] && [ "$c" -lt "$d" ]; then v=PASS; else v=FAIL; FAIL=1; fi
+printf "%-10s card sits between gate files line and LOOP_RESULT  %s\n" cardplace "$v"
+
+# Why: a '## Why' section beats a plain paragraph before it.
+run_order cardwhysec blocked 8 "" 2 0 \
+  $'# Section why\nA plain paragraph after the title.\n\n## Why\nBecause the section says so.\n\nAnother paragraph.\n\n## Done criteria\n\n1. one\n2. two\n'
+has cardwhysec '^Why: Because the section says so\.$'
+lacks cardwhysec 'A plain paragraph'
+# Why: a '**Why.**' paragraph is read without its label.
+run_order cardwhybold blocked 8 "" 2 0 \
+  $'# Bold why\n**For:** the loop\n\n**Why.** Because of this.\n\n## Done criteria\n\n1. one\n2. two\n'
+has cardwhybold '^Why: Because of this\.$'
+# Why: a '**For:**' header block is skipped; the plain paragraph's lines join on one line.
+run_order cardwhyhdr blocked 8 "" 2 0 \
+  $'# Header why\n**For:** the loop\nand its file\n\nFirst line of the reason\nsecond line of the reason.\n\n## Done criteria\n\n1. one\n2. two\n'
+has cardwhyhdr '^Why: First line of the reason second line of the reason\.$'
+# Why: only a header block before the first '## ' says NOT STATED.
+run_order cardwhynone blocked 8 "" 2 0 \
+  $'# No why\n**For:** the loop\n\n## Done criteria\n\n1. one\n2. two\n'
+has cardwhynone '^Why: NOT STATED$'
+
+# Why: a paragraph over 300 characters is cut at a space at or before 297, then '...'.
+long400=$(python3 -c 'print(" ".join(["word"] * 79 + ["words"]))')
+run_order cardwhylong blocked 8 "" 2 0 \
+  $'# Long why\n'"$long400"$'\n\n## Notes\nnot the why\n'
+line=$(grep -m1 '^Why: ' "$T/logs/cardwhylong.log" || true)
+why=${line#Why: }
+ok=0
+if [ "${#long400}" = 400 ] && [ -n "$why" ]; then
+  n=$(( ${#why} - 3 ))
+  if [ "${#why}" -le 300 ] && [ "${#why}" -lt "${#long400}" ] && [ "$n" -gt 0 ]; then
+    pre=${why:0:$n}
+    case "$why" in *...) ;; *) n=0 ;; esac
+    case " $long400 " in *" $pre "*) ;; *) n=0 ;; esac
+    if [ "$n" -gt 0 ]; then ok=1; fi
+  fi
+fi
+if [ "$ok" = 1 ]; then v=PASS; else v=FAIL; FAIL=1; fi
+printf "%-10s Why cut at a space, at most 300 chars, ends ...  %s\n" cardwhylong "$v"
+
+# Undo: its non-empty lines join with a space; the next '## ' section is not read.
+run_order cardundo blocked 8 "" 2 0 \
+  $'# Undo order\nplain why line.\n\n## Undo\nRevert the merge,\nthen apply.\n\n## Notes\nSomething not in undo.\n'
+has cardundo '^Undo: Revert the merge, then apply\.$'
+lacks cardundo 'Something not in undo'
+
+# Tests: the baseline counts, then the accepted counts at the end.
+run cardcounts countsup 8 "" 0 2 '3 passed in 0.10s\n'
+has cardcounts '^Proof: criteria: 2 pass, 0 fail, 0 unresolved of 2; tests: passed 3 -> 5, not run 0 -> 0$'
+
+# A blocked run checked no criteria and changed no files.
+run cardblocked blocked 8 "" 2 0
+has cardblocked '^Proof: criteria: not checked; tests: none read$'
+has cardblocked '^Size: files 0, lines [+]0 -0; gate files touched: none$'
+has cardblocked '^Result: blocked; '
+
+# An unresolved criterion ends the run as decide, and the card carries the read counts.
+run cardunres unresolved 8 "" 3 1
+has cardunres '^Proof: criteria: 1 pass, 0 fail, 1 unresolved of 2; tests: none read$'
+has cardunres '^Result: decide; '
+
+# The size line names the gate files the same list the gate files line prints.
+run cardgate gatefile 8 "" 0 1
+has cardgate '^Size: files .*; gate files touched: Makefile sub/conftest\.py$'
+
+# The card is read from the order as the base had it: an agent that rewrites the order
+# during the run does not get its words onto the card (review, 2026-12-27).
+run_order cardbase orderedit 8 "" 0 2 \
+  $'# Order\nThe operator wrote this reason.\n\n## Undo\nThe operator wrote this undo.\n\n## Done criteria\n\n1. one\n2. two\n'
+has cardbase '^Why: The operator wrote this reason\.$'
+has cardbase '^Undo: The operator wrote this undo\.$'
+lacks cardbase 'The agent wrote this'
+# Why: a '### Why' heading is read as the section too, and a '---' rule is not a reason.
+run_order cardwhyh3 blocked 8 "" 2 0 \
+  $'# H3 why\n---\n\n**For:** the loop\n\n## Context\n\n### Why\nBecause the small heading says so.\n\n## Done criteria\n\n1. one\n'
+has cardwhyh3 '^Why: Because the small heading says so\.$'
+run_order cardwhyrule blocked 8 "" 2 0 \
+  $'# Rule why\n---\n\nThe paragraph after the rule.\n\n## Done criteria\n\n1. one\n'
+has cardwhyrule '^Why: The paragraph after the rule\.$'
+
+# The PR body is the seven card lines, a blank line, then today's body unchanged.
+mkdir -p "$T/ghbin"
+cat > "$T/ghbin/gh" <<'EOF'
+#!/usr/bin/env bash
+# Stand-in for the GitHub CLI: write the arguments where the test can read them.
+printf '%s\n' "$@" > "$GH_OUT"
+EOF
+chmod +x "$T/ghbin/gh"
+setup; rm -f "$T/count" "$T/gh.out"
+base=$(git -C "$T/repo" symbolic-ref --short HEAD)
+set +e
+rm -rf "$HOME/loop-logs/$(date +%Y%m%d)-order" "$T/claude"
+env STUB_MODE=done STUB_COUNT="$T/count" CLAUDE_CONFIG_DIR="$T/claude" LOOP_ENGINE="$T/stub-engine" \
+  LOOP_BASE="origin/$base" PATH="$T/ghbin:$PATH" GH_OUT="$T/gh.out" \
+  bash "$H" "$T/repo" order.md 8 > "$T/logs/cardbody.log" 2>&1; rc=$?
+set -e
+commits=$(git -C "$T/repo" rev-list --count "origin/$base..HEAD")
+ok=0
+if [ -f "$T/gh.out" ]; then
+  title=$(awk 'p{print; exit} /^--title$/{p=1}' "$T/gh.out")
+  body=$(awk 'p{print} /^--body$/{p=1}' "$T/gh.out")
+  want=$(printf '%s\n' \
+    '## Order' \
+    'Why: Append a line to out.txt' \
+    'Proof: criteria: 2 pass, 0 fail, 0 unresolved of 2; tests: none read' \
+    'Undo: NOT STATED' \
+    'Size: files 1, lines +2 -0; gate files touched: none' \
+    'Result: done; 2 iterations; 2,200 tokens; engine stub-engine' \
+    'Review: (the reviewer fills this in before merging)' \
+    '' \
+    'Gate files touched: none')
+  got=$(printf '%s\n' "$body" | head -9)
+  if [ "$title" = 'loop: order [done]' ] && [ "$got" = "$want" ]; then ok=1; fi
+fi
+if [ "$rc" = 0 ] && [ "$commits" = 2 ] && [ "$ok" = 1 ]; then v=PASS; else v=FAIL; FAIL=1; fi
+printf "%-10s PR body opens with the card lines, title unchanged  %s\n" cardbody "$v"
 
 rm -rf "$HOME/loop-logs/$(date +%Y%m%d)-order.log" "$HOME/loop-logs/$(date +%Y%m%d)-order"
 echo "logs: $T/logs"
