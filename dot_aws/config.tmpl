@@ -33,3 +33,18 @@ source_profile = {{ .source_profile }}
 # region = us-east-1
 # ...
 {{- end }}
+{{- $extra := vault "secret/personal/aws/config-extra" }}
+[profile admin]
+login_session = {{ $extra.data.data.admin_login_session }}
+region = us-east-1
+
+[sso-session tormenta]
+sso_start_url = {{ $extra.data.data.sso_start_url }}
+sso_region = us-east-2
+sso_registration_scopes = sso:account:access
+
+[profile claude-home]
+sso_session = tormenta
+sso_account_id = {{ $extra.data.data.claude_home_account_id }}
+sso_role_name = ClaudeHome
+region = us-east-2
