@@ -127,6 +127,9 @@ TOKENS=0; CACHE_READS=0; SID=""
 # a ledger in ~/.local/share/loop-runs/ and the Pushgateway, so a run is visible without its log.
 # A deployed copy, not a checkout a loop could be editing. Bookkeeping never breaks a run.
 LOOP_RUN="${LOOP_RUN:-$HOME/.local/bin/loop_run.py}"
+# outcomes.py follows each run to its pull request and lives beside loop_run.py;
+# LOOP_OUTCOMES overrides it. Read at the end of a run only when both are files.
+LOOP_OUTCOMES="${LOOP_OUTCOMES:-$(dirname "$LOOP_RUN")/outcomes.py}"
 LOOP_REPO="$(basename "$(pwd)")"
 record() {
   [ -f "$LOOP_RUN" ] || return 0
@@ -311,7 +314,7 @@ card_lines() { # $1 = gate files list, $2 = terminal state
 }
 
 finish() {
-  local state="$1" why="${2:-}" rc gate_files card
+  local state="$1" why="${2:-}" rc gate_files card pr_out pr_rc pr_url
   case "$state" in
     done) rc=0 ;; blocked) rc=2 ;; decide) rc=3 ;; exhausted) rc=4 ;;
     error) rc=5 ;; cancelled) rc=130 ;; *) rc=5 ;;
@@ -337,12 +340,22 @@ finish() {
   if [ -z "${LOOP_NO_PR:-}" ]; then
     if [ "$(git rev-list --count "$BASE_SHA"..HEAD)" -gt 0 ]; then
       git push -u origin "$BRANCH"
-      gh pr create --draft --title "loop: $(basename "$ORDER" .md) [$state]" \
+      pr_out=$(gh pr create --draft --title "loop: $(basename "$ORDER" .md) [$state]" \
         --body "$(printf '%s\n\nGate files touched: %s\nWork order: %s\nResult: **%s** %s\nTokens: %s\n\n%s\n' \
-          "$card" "$gate_files" "$ORDER" "$state" "$why" "$(commas "$TOKENS")" "$(cat LOOP_STATUS.md 2>/dev/null)")" || true
+          "$card" "$gate_files" "$ORDER" "$state" "$why" "$(commas "$TOKENS")" "$(cat LOOP_STATUS.md 2>/dev/null)")") && pr_rc=0 || pr_rc=$?
+      if [ -n "$pr_out" ]; then printf '%s\n' "$pr_out"; fi
+      if [ "$pr_rc" -eq 0 ]; then
+        pr_url=$(printf '%s\n' "$pr_out" | grep -E '^https://github\.com/[^/]+/[^/]+/pull/[0-9]+$' | tail -n 1 || true)
+        if [ -n "$pr_url" ]; then record pr --url "$pr_url"; fi
+      fi
     else
       echo "=== no commits produced; skipping push/PR ==="
     fi
+  fi
+  if [ -f "$LOOP_RUN" ] && [ -f "$LOOP_OUTCOMES" ]; then
+    echo "=== outcomes: reading ==="
+    python3 "$LOOP_OUTCOMES" --repo "$LOOP_REPO" || true
+    python3 "$LOOP_RUN" push || true
   fi
   exit "$rc"
 }
@@ -467,16 +480,28 @@ note_counts() { # $1 = 1 when the gate was green
 # data, and a verdict outside the three the prompt lists counts as a fail: nothing
 # said that criterion was met.
 criteria_read() {
-  python3 - LOOP_STATUS.md "$ORDER" <<'PY'
-import re, sys
+  python3 - LOOP_STATUS.md "$ORDER" "${BASE_SHA:-}" <<'PY'
+import re, subprocess, sys
 status_path, order_path = sys.argv[1], sys.argv[2]
+base_sha = sys.argv[3] if len(sys.argv) > 3 else ""
 # A numbered line elsewhere in the order is not a criterion; only the run under the
 # heading counts, and an order without the heading (older orders) is one criterion.
-criteria = 1
-try:
-    order = open(order_path, errors="replace").read().splitlines()
-except OSError:
-    order = []
+# The order is read as the base had it, not as the working tree has it at the end: an
+# agent that rewrites the order's '## Done criteria' during the run must not lower the
+# count it is held to. The file is the fallback when git cannot show it.
+order = None
+if base_sha:
+    try:
+        shown = subprocess.run(["git", "show", base_sha + ":" + order_path], capture_output=True)
+        if shown.returncode == 0:
+            order = shown.stdout.decode("utf-8", "replace").splitlines()
+    except OSError:
+        pass
+if order is None:
+    try:
+        order = open(order_path, errors="replace").read().splitlines()
+    except OSError:
+        order = []
 for idx, line in enumerate(order):
     if line.rstrip() == "## Done criteria":
         criteria = 0
@@ -713,6 +738,7 @@ LOOP_STATUS.md and say why."
       MSG=$(head -1 LOOP_MSG.md 2>/dev/null || true)
       git add -A
       git commit -m "${MSG:-loop: increment (iteration $i)}"
+      record commit --iteration "$i" --sha "$(git rev-parse HEAD)"
     fi
     RESUME_CTX=""
     case "$STATUS" in
