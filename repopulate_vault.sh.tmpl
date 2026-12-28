@@ -89,6 +89,7 @@ vault policy write chezmoi-readonly - <<EOF
 path "secret/data/personal/aws/rg" { capabilities = ["read"] }
 path "secret/data/personal/aws/to" { capabilities = ["read"] }
 path "secret/data/personal/aws/gp" { capabilities = ["read"] }
+path "secret/data/personal/aws/config-extra" { capabilities = ["read"] }
 path "secret/data/kube/personal/gpu-server" { capabilities = ["read"] }
 path "secret/data/personal/api-keys" { capabilities = ["read"] }
 path "secret/data/dev/api-keys" { capabilities = ["read"] }
