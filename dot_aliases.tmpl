@@ -17,6 +17,8 @@ alias iap='ANSIBLE_HOST_KEY_CHECKING=False ansible-playbook'
 alias ls='ls -GF'
 alias ll='ls -lGF'
 alias vi='vim'
+# top is setuid root, so ncurses ignores TERMINFO and ~/.terminfo and can't find xterm-ghostty
+alias top='TERM=xterm-256color top'
 
 function StartupSound {
   case "$1" in
