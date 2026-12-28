@@ -71,6 +71,7 @@ case "${STUB_MODE:-done}" in
   never)   echo "line $n" >> out.txt; echo "add line $n" > LOOP_MSG.md ;;
   crash)   echo "boom" >&2; exit 1 ;;
   orderedit) step; printf '# Order\nThe agent wrote this reason.\n\n## Undo\nThe agent wrote this undo.\n\n## Done criteria\n\n1. one\n2. two\n' > order.md; [ "$n" -ge 2 ] && table "$R1" "$R2" ;;
+  critbase)  step; printf '# Order\nAgent rewrote this reason.\n\n## Done criteria\n\n1. only one\n' > order.md; table "$R1" ;;
 esac
 # Like Claude Code, keep a transcript per session under $CLAUDE_CONFIG_DIR/projects.
 sid=""; prev=""; for a in "$@"; do case "$prev" in --session-id|--resume) sid="$a" ;; esac; prev="$a"; done
@@ -367,6 +368,140 @@ if [ -f "$T/gh.out" ]; then
 fi
 if [ "$rc" = 0 ] && [ "$commits" = 2 ] && [ "$ok" = 1 ]; then v=PASS; else v=FAIL; FAIL=1; fi
 printf "%-10s PR body opens with the card lines, title unchanged  %s\n" cardbody "$v"
+
+# ---- runner-calls-1: the harness records its commits and pull request, and
+# reads its criteria from the base ------------------------------------------------
+# Stand-ins for loop_run.py and outcomes.py: each appends its name and its arguments,
+# one line per call, to one shared file so the order between them can be checked.
+export CALLS="$T/calls"
+cat > "$T/rec-run" <<'EOF'
+import os, sys
+with open(os.environ["CALLS"], "a") as f:
+    f.write(" ".join(["recorder"] + sys.argv[1:]) + "\n")
+EOF
+cat > "$T/rec-outcomes" <<'EOF'
+import os, sys
+with open(os.environ["CALLS"], "a") as f:
+    f.write(" ".join(["outcomes"] + sys.argv[1:]) + "\n")
+sys.exit(int(os.environ.get("STUB_OUTCOMES_RC", "0")))
+EOF
+callhas() { if grep -q -- "$2" "$T/calls" 2>/dev/null; then v=PASS; else v=FAIL; FAIL=1; fi; printf "%-10s calls have '%s'  %s\n" "$1" "$2" "$v"; }
+calllacks() { if grep -q -- "$2" "$T/calls" 2>/dev/null; then v=FAIL; FAIL=1; else v=PASS; fi; printf "%-10s calls lack '%s'  %s\n" "$1" "$2" "$v"; }
+callcount() { local k; k=$(grep -c -- "$2" "$T/calls" 2>/dev/null || true); if [ "$k" = "$3" ]; then v=PASS; else v=FAIL; FAIL=1; fi; printf "%-10s calls matching '%s' %s want %s  %s\n" "$1" "$2" "$k" "$3" "$v"; }
+
+# 1. reccommit: a done run records its two commits, iterations 1 then 2, full shas.
+rm -f "$T/calls"
+run reccommit done 8 "LOOP_RUN=$T/rec-run" 0 2
+root=$(git -C "$T/repo" rev-list --max-parents=0 HEAD)
+want_shas=$(git -C "$T/repo" rev-list --reverse "$root"..HEAD | tr '\n' ' ')
+got_shas=$(grep '^recorder commit ' "$T/calls" 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="--sha") print $(i+1)}' | tr '\n' ' ' || true)
+got_iter=$(grep '^recorder commit ' "$T/calls" 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="--iteration") print $(i+1)}' | tr '\n' ' ' || true)
+ncom=$(grep -c '^recorder commit ' "$T/calls" 2>/dev/null || true)
+lenok=1
+for s in $got_shas; do [ "${#s}" = 40 ] || lenok=0; done
+ok=0
+if [ "$ncom" = 2 ] && [ "$got_iter" = "1 2 " ] && [ -n "$want_shas" ] && [ "$got_shas" = "$want_shas" ] && [ "$lenok" = 1 ]; then ok=1; fi
+if [ "$ok" = 1 ]; then v=PASS; else v=FAIL; FAIL=1; fi
+printf "%-10s two commit calls, iterations 1 then 2, shas match rev-list --reverse  %s\n" reccommit "$v"
+
+# 2. reccommitnone: a blocked run commits nothing and records no commit.
+rm -f "$T/calls"
+run reccommitnone blocked 8 "LOOP_RUN=$T/rec-run" 2 0
+calllacks reccommitnone '^recorder commit '
+
+# 3-6. the pull request URL from gh is recorded only on a successful gh that prints one.
+mkdir -p "$T/gh-url" "$T/gh-fail" "$T/gh-nourl"
+cat > "$T/gh-url/gh" <<'EOF'
+#!/usr/bin/env bash
+printf 'a line of other text\n'
+printf 'https://github.com/someone/thing/pull/12\n'
+EOF
+cat > "$T/gh-fail/gh" <<'EOF'
+#!/usr/bin/env bash
+printf 'https://github.com/someone/thing/pull/12\n'
+exit 1
+EOF
+cat > "$T/gh-nourl/gh" <<'EOF'
+#!/usr/bin/env bash
+printf 'nothing like a pull request url\n'
+EOF
+chmod +x "$T/gh-url/gh" "$T/gh-fail/gh" "$T/gh-nourl/gh"
+
+rm -f "$T/calls"
+ghpath="$T/gh-url:$PATH"
+run recpr done 8 "LOOP_NO_PR= PATH=$ghpath LOOP_RUN=$T/rec-run" 0 2
+callcount recpr '^recorder pr ' 1
+callhas recpr '^recorder pr .* --url https://github\.com/someone/thing/pull/12$'
+has recpr 'a line of other text'
+
+rm -f "$T/calls"
+ghpath="$T/gh-fail:$PATH"
+run recprfail done 8 "LOOP_NO_PR= PATH=$ghpath LOOP_RUN=$T/rec-run" 0 2
+calllacks recprfail '^recorder pr '
+
+rm -f "$T/calls"
+ghpath="$T/gh-nourl:$PATH"
+run recprnourl done 8 "LOOP_NO_PR= PATH=$ghpath LOOP_RUN=$T/rec-run" 0 2
+calllacks recprnourl '^recorder pr '
+
+rm -f "$T/calls"
+ghpath="$T/gh-url:$PATH"
+run recnopr done 8 "PATH=$ghpath LOOP_RUN=$T/rec-run" 0 2
+calllacks recnopr '^recorder pr '
+
+# 7. recoutcomes: outcomes reads the repo, then the recorder pushes; both in finish.
+rm -f "$T/calls"
+run recoutcomes done 8 "LOOP_RUN=$T/rec-run LOOP_OUTCOMES=$T/rec-outcomes" 0 2
+ok=0
+if [ "$(grep -c '^outcomes ' "$T/calls" 2>/dev/null || true)" = 1 ] && grep -qxF -- 'outcomes --repo repo' "$T/calls"; then ok=1; fi
+if [ "$ok" = 1 ]; then v=PASS; else v=FAIL; FAIL=1; fi
+printf "%-10s outcomes called once with exactly '--repo repo'  %s\n" recoutcomes "$v"
+endln=$(grep -n '^recorder end ' "$T/calls" 2>/dev/null | head -1 | cut -d: -f1 || true)
+outln=$(grep -n '^outcomes ' "$T/calls" 2>/dev/null | head -1 | cut -d: -f1 || true)
+pushln=$(grep -n '^recorder push$' "$T/calls" 2>/dev/null | head -1 | cut -d: -f1 || true)
+total=$(wc -l < "$T/calls" | tr -d ' ')
+pushn=$(grep -c '^recorder push' "$T/calls" 2>/dev/null || true)
+ok=0
+if [ -n "$endln" ] && [ -n "$outln" ] && [ -n "$pushln" ] && [ "$endln" -lt "$outln" ] && [ "$outln" -lt "$pushln" ] && [ "$pushn" = 1 ] && [ "$pushln" = "$total" ]; then ok=1; fi
+if [ "$ok" = 1 ]; then v=PASS; else v=FAIL; FAIL=1; fi
+printf "%-10s outcomes between recorder end and push; push once and last  %s\n" recoutcomes "$v"
+lr=$(grep -n '^=== LOOP_RESULT:' "$T/logs/recoutcomes.log" | head -1 | cut -d: -f1 || true)
+ol=$(grep -n '^=== outcomes: reading ===$' "$T/logs/recoutcomes.log" | head -1 | cut -d: -f1 || true)
+oln=$(grep -c '^=== outcomes: reading ===$' "$T/logs/recoutcomes.log" || true)
+ok=0
+if [ "$oln" = 1 ] && [ -n "$lr" ] && [ -n "$ol" ] && [ "$lr" -lt "$ol" ]; then ok=1; fi
+if [ "$ok" = 1 ]; then v=PASS; else v=FAIL; FAIL=1; fi
+printf "%-10s '=== outcomes: reading ===' once, after LOOP_RESULT  %s\n" recoutcomes "$v"
+
+# 8. recoutcomes3: a non-zero outcomes exit changes nothing.
+rm -f "$T/calls"
+run recoutcomes3 done 8 "LOOP_RUN=$T/rec-run LOOP_OUTCOMES=$T/rec-outcomes STUB_OUTCOMES_RC=3" 0 2
+callcount recoutcomes3 '^outcomes ' 1
+callhas recoutcomes3 '^recorder push$'
+
+# 9. recoutcomesblk: a blocked run still reads outcomes and pushes the totals.
+rm -f "$T/calls"
+run recoutcomesblk blocked 8 "LOOP_RUN=$T/rec-run LOOP_OUTCOMES=$T/rec-outcomes" 2 0
+callcount recoutcomesblk '^outcomes ' 1
+callhas recoutcomesblk '^recorder push$'
+
+# 10. recoutcomesoff: with no outcomes file, neither outcomes nor push runs.
+rm -f "$T/calls"
+run recoutcomesoff done 8 "LOOP_RUN=$T/rec-run LOOP_OUTCOMES=$T/no-outcomes" 0 2
+calllacks recoutcomesoff '^outcomes '
+calllacks recoutcomesoff '^recorder push'
+lacks recoutcomesoff '^=== outcomes: reading ===$'
+
+# 11. critbase: the criteria count comes from the order as the base had it.
+run critbase critbase 2 "" 4 2
+has critbase '^=== criteria: 1 rows for 2 criteria ===$'
+
+# An order with no '## Done criteria' heading is one criterion (older orders). The loop's
+# version of this order dropped that default and the check crashed on such an order, so a
+# finished run could never end done (review, 2026-12-27).
+run_order critnohead fewrows 8 "" 0 1 \
+  $'# Old order\nAppend a line to out.txt\n\n1. A numbered line that is not a criterion.\n'
+has critnohead '^=== criteria: 1 rows, 1 pass, 0 fail, 0 unresolved ===$'
 
 rm -rf "$HOME/loop-logs/$(date +%Y%m%d)-order.log" "$HOME/loop-logs/$(date +%Y%m%d)-order"
 echo "logs: $T/logs"
