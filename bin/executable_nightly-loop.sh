@@ -353,6 +353,9 @@ finish() {
     fi
   fi
   if [ -f "$LOOP_RUN" ] && [ -f "$LOOP_OUTCOMES" ]; then
+    # The run's result is already printed and pushed. A signal while GitHub is being read
+    # must not run finish a second time as "cancelled"; it ends with the result it has.
+    trap 'exit "$rc"' INT TERM
     echo "=== outcomes: reading ==="
     python3 "$LOOP_OUTCOMES" --repo "$LOOP_REPO" || true
     python3 "$LOOP_RUN" push || true
@@ -502,6 +505,7 @@ if order is None:
         order = open(order_path, errors="replace").read().splitlines()
     except OSError:
         order = []
+criteria = 1
 for idx, line in enumerate(order):
     if line.rstrip() == "## Done criteria":
         criteria = 0

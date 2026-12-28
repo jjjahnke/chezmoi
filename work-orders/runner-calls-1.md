@@ -126,3 +126,23 @@ Revert the merge and run `chezmoi apply ~/bin/nightly-loop.sh`. The ledger keeps
 Review by running it, then `chezmoi diff` read alone, `chezmoi apply ~/bin/nightly-loop.sh`, and
 watch the first real run on another repo: its ledger gains `commit` and `pr` events and
 `~/.local/share/loop-runs/outcomes.jsonl` appears.
+
+## Review (Claude, 2026-12-27)
+
+One iteration on `claude-ds`, 80,636 tokens. Gate PASS, 5 of 5 criteria, all 11 named cases, no
+test line removed. The first run on the card harness: its log and its pull request open with
+the card. Merged as PR 3.
+
+Checked by running it: five mutations of the new code in scratch copies, each turned red by a
+named case (`reccommit`, `recprfail`, `critbase`, `recoutcomes`, `recoutcomes3`).
+
+Findings, fixed in the review commit:
+
+1. **An order with no `## Done criteria` heading could never end done.** Rewriting how the order
+   is read, the loop dropped the line that makes such an order one criterion. The check then
+   crashed, and a finished run on an older order ended `error` (exit 5). No case covered an
+   order without the heading, so the gate was green. Case `critnohead` fails on the loop's
+   version and passes now.
+2. A signal while the outcomes were being read ran `finish` a second time and would have
+   recorded a second end, as `cancelled`, for a run already reported. The trap now exits with
+   the result the run has. Not tested: the stub test has no way to signal at that point.

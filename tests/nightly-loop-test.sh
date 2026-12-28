@@ -496,6 +496,13 @@ lacks recoutcomesoff '^=== outcomes: reading ===$'
 run critbase critbase 2 "" 4 2
 has critbase '^=== criteria: 1 rows for 2 criteria ===$'
 
+# An order with no '## Done criteria' heading is one criterion (older orders). The loop's
+# version of this order dropped that default and the check crashed on such an order, so a
+# finished run could never end done (review, 2026-12-27).
+run_order critnohead fewrows 8 "" 0 1 \
+  $'# Old order\nAppend a line to out.txt\n\n1. A numbered line that is not a criterion.\n'
+has critnohead '^=== criteria: 1 rows, 1 pass, 0 fail, 0 unresolved ===$'
+
 rm -rf "$HOME/loop-logs/$(date +%Y%m%d)-order.log" "$HOME/loop-logs/$(date +%Y%m%d)-order"
 echo "logs: $T/logs"
 [ "$FAIL" = 0 ] && echo "ALL PASS ($PENDING pending)" || { echo "FAILURES ($PENDING pending)"; exit 1; }
